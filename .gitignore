@@ -24,7 +24,7 @@ Thumbs.db
 deploy/.env
 *.local.yml
 backend/src/main/resources/application-dev.yml
-application-prod.yml
+backend/src/main/resources/application-prod.yml
 
 # ---- 运行时数据 ----
 logs/
