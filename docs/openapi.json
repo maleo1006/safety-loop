@@ -1,0 +1,1743 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "安巡 SafetyLoop · 施工隐患闭环管理平台 API",
+    "version": "1.1.0",
+    "description": "施工隐患闭环管理平台接口契约 v1.1（在《04-接口契约 v0.1》基础上补齐成员/班组/待办/通知/字典/审计等缺失接口）。\n\n【通用约定】\n- 全部接口 HTTP 状态码恒为 200，业务成败看 body 里的 code。\n- 成功 code=0；其余为业务错误码，前端只判断 code，不解析 msg。\n- 错误码区间：10001 参数 / 20001 未登录 20002 过期 20003 无权限 / 30001 项目不存在 30002 非项目成员 / 40001 状态不允许 40002 已被他人派发 40003 缺附件 / 50001 文件过大 50002 类型非法 50003 存储失败 / 90001 系统异常。\n- 除 /api/auth/login 与 /api/health 外，全部需要 Authorization: Bearer {token}。\n- 时间格式 yyyy-MM-dd HH:mm:ss；ID 一律以字符串传输（雪花 ID 超出 JS 安全整数）。\n- 分页：pageNum 从 1 开始，pageSize 默认 10、最大 100。"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "本地开发"
+    }
+  ],
+  "tags": [
+    { "name": "认证", "description": "登录 / 当前用户 / 登出" },
+    { "name": "项目", "description": "项目 CRUD 与我的项目" },
+    { "name": "成员", "description": "项目成员与项目内角色" },
+    { "name": "班组", "description": "施工班组" },
+    { "name": "文件", "description": "MinIO 私有桶上传与预签名 URL" },
+    { "name": "隐患", "description": "隐患上报 / 派发 / 整改 / 复查 / 作废 / 统计 / 导出" },
+    { "name": "通知", "description": "站内通知与预警" },
+    { "name": "字典", "description": "隐患类型 / 分项工程 / 角色" },
+    { "name": "审计", "description": "操作审计日志" },
+    { "name": "AI(V2)", "description": "YOLO 辅助识别，仅建议不判定" },
+    { "name": "证书(V2)", "description": "特种作业人员证书与到期预警" },
+    { "name": "系统", "description": "健康检查" }
+  ],
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/api/auth/login": {
+      "post": {
+        "tags": ["认证"],
+        "summary": "账号密码登录",
+        "description": "匿名接口（拦截器白名单）。账号不存在与密码错误统一返回 20001「账号或密码错误」，避免账号枚举。账号被禁用返回 20003。",
+        "operationId": "login",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功返回 token；失败 code=20001/20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultLogin" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "tags": ["认证"],
+        "summary": "当前用户 + 所属项目 + 项目内角色",
+        "description": "前端登录后靠它渲染菜单。后端每次仍按 token 重算权限，不信任前端传的角色。",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultMe" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["认证"],
+        "summary": "登出（token 进黑名单）",
+        "description": "把 token 写入黑名单，TTL 等于 token 剩余有效期。缓存不可用时降级放行并记 WARN。",
+        "operationId": "logout",
+        "responses": {
+          "200": {
+            "description": "成功（无 data）",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/upload": {
+      "post": {
+        "tags": ["文件"],
+        "summary": "上传图片 → 返回 fileId",
+        "description": "后端中转上传：类型白名单 + 大小限制 5MB + 服务端压缩到 1080p + sha256 去重后写入 MinIO 私有桶。先传文件拿 fileId，再提交业务表单。",
+        "operationId": "uploadFile",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file", "bizType"],
+                "properties": {
+                  "file": { "type": "string", "format": "binary", "description": "图片文件" },
+                  "bizType": { "type": "string", "enum": ["HAZARD", "CERT", "AVATAR"], "description": "业务类型" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "失败 code=50001/50002/50003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultFile" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/{fileId}": {
+      "get": {
+        "tags": ["文件"],
+        "summary": "获取预签名访问 URL（15 分钟）",
+        "description": "私有桶不暴露 MinIO 端口，前端只能拿临时 URL 展示；过期重新调一次即可。",
+        "operationId": "getFileUrl",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "example": "301"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultFile" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/mine": {
+      "get": {
+        "tags": ["项目"],
+        "summary": "我参与的项目列表（含我在该项目的角色）",
+        "description": "数据来自 project_member，天然带角色。前端项目切换下拉框用它。",
+        "operationId": "listMyProjects",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultProjectRoleList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects": {
+      "post": {
+        "tags": ["项目"],
+        "summary": "创建项目（仅平台管理员）",
+        "description": "创建成功后自动把 managerUserId 拉入项目成员并赋予 MANAGER 角色。projectCode 全局唯一。",
+        "operationId": "createProject",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功返回项目详情；无权限 20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultProject" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}": {
+      "get": {
+        "tags": ["项目"],
+        "summary": "项目详情",
+        "description": "读接口走 requireReadAccess：项目成员可见，平台管理员可跨项目只读（myRole 为空）。",
+        "operationId": "getProject",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "失败 code=30001/20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultProject" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["项目"],
+        "summary": "更新项目（MANAGER 及以上）",
+        "description": "只允许改名称/地址/施工单位/工期/状态，不允许改 projectCode。",
+        "operationId": "updateProject",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectUpdateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultProject" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/members": {
+      "get": {
+        "tags": ["成员"],
+        "summary": "项目成员名单",
+        "description": "成员或平台管理员可见——数据最小暴露：外人连有几个人都不该知道。只返回在岗（status=1）成员。",
+        "operationId": "listMembers",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultMemberList" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["成员"],
+        "summary": "添加成员并指定角色",
+        "description": "写接口 requireRole(MANAGER, ADMIN)。同一用户在同一项目只能有一条成员记录（uk_project_user）。",
+        "operationId": "addMember",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MemberAddRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultMemberList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/members/{userId}/role": {
+      "post": {
+        "tags": ["成员"],
+        "summary": "调整成员角色",
+        "description": "角色变更要写 audit_log。降级/移除 OWNER 需要额外校验，防止把项目经理踢掉导致项目无人可管。",
+        "operationId": "changeMemberRole",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" },
+          { "name": "userId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "1102" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MemberRoleRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/members/{userId}": {
+      "delete": {
+        "tags": ["成员"],
+        "summary": "移除成员（逻辑删除）",
+        "description": "不是物理删除：status 置 0 + deleted=1，保留历史记录，审计可追溯。历史隐患的 assignee 不受影响。",
+        "operationId": "removeMember",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" },
+          { "name": "userId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "1102" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/teams": {
+      "get": {
+        "tags": ["班组"],
+        "summary": "班组列表",
+        "operationId": "listTeams",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultTeamList" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["班组"],
+        "summary": "新建班组",
+        "description": "leaderUserId 必须是该项目成员且角色为 TEAM_LEADER。",
+        "operationId": "createTeam",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TeamCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultTeam" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/teams/{teamId}": {
+      "post": {
+        "tags": ["班组"],
+        "summary": "更新班组",
+        "operationId": "updateTeam",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" },
+          { "name": "teamId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "2101" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TeamCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultTeam" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["班组"],
+        "summary": "删除班组（逻辑删除）",
+        "description": "有未闭环隐患指向该班组时禁止删除，返回 40001。",
+        "operationId": "deleteTeam",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" },
+          { "name": "teamId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "2101" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards": {
+      "post": {
+        "tags": ["隐患"],
+        "summary": "上报隐患（创建，status=10）",
+        "description": "必填校验：title 2–128 字、level ∈ {1,2}、fileIds 至少 1 张、hazardTypeCode 必须在字典存在、调用者必须是项目成员。单号规则 {projectCode}-HZ-{yyyyMMdd}-{4位序列}，序列由 Redis INCR 生成。创建后写一条 REPORT 流转记录。",
+        "operationId": "createHazard",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HazardCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "失败 code=10001/20003/40003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultHazardCreated" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["隐患"],
+        "summary": "隐患列表（分页 + 多维筛选）",
+        "description": "projectId 必填。班组长角色只返回派给自己/本班组的隐患（行级数据权限）。levelText/statusText 由后端字典翻译，前端不硬编码中文。",
+        "operationId": "listHazards",
+        "parameters": [
+          { "name": "projectId", "in": "query", "required": true, "schema": { "type": "string" }, "example": "2001" },
+          { "name": "status", "in": "query", "description": "10待派发 20整改中 30待复查 40已闭环 50已作废 60已升级", "schema": { "type": "integer" } },
+          { "name": "level", "in": "query", "description": "1一般 2重大", "schema": { "type": "integer" } },
+          { "name": "hazardTypeCode", "in": "query", "schema": { "type": "string" } },
+          { "name": "assigneeTeamId", "in": "query", "schema": { "type": "string" } },
+          { "name": "overdue", "in": "query", "description": "true 只看逾期", "schema": { "type": "boolean" } },
+          { "name": "keyword", "in": "query", "description": "匹配单号/标题", "schema": { "type": "string" } },
+          { "name": "beginTime", "in": "query", "schema": { "type": "string" }, "example": "2026-11-01 00:00:00" },
+          { "name": "endTime", "in": "query", "schema": { "type": "string" }, "example": "2026-11-30 23:59:59" },
+          { "$ref": "#/components/parameters/PageNum" },
+          { "$ref": "#/components/parameters/PageSize" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultHazardPage" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/todo": {
+      "get": {
+        "tags": ["隐患"],
+        "summary": "我的待办（班组长整改 / 安全员复查）",
+        "description": "按当前用户角色返回：TEAM_LEADER → 派给我的 status=20 或 60；SAFETY/SUPERVISOR → status=30 待复查。按 deadline 升序，逾期标红。静态子路径(todo/stats/export)与 /{id} 并存不会冲突——Spring 按「字面量优先」匹配，字面量永远赢过模板路径。",
+        "operationId": "myTodo",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectIdRequired" },
+          { "$ref": "#/components/parameters/PageNum" },
+          { "$ref": "#/components/parameters/PageSize" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultTodoPage" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/stats": {
+      "get": {
+        "tags": ["隐患"],
+        "summary": "看板统计",
+        "description": "projectId 必填。closeRate = closed / total（total=0 时返回 0）。byType/byPart 取 Top5。",
+        "operationId": "hazardStats",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectIdRequired" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultStats" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/export": {
+      "get": {
+        "tags": ["隐患"],
+        "summary": "导出台账 Excel",
+        "description": "筛选条件同列表。含整改前后图片 URL 列（预签名 15 分钟内有效，故导出在服务端直接读对象再写链接）。接口需限流，防大导出拖垮服务。",
+        "operationId": "exportHazards",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectIdRequired" },
+          { "name": "status", "in": "query", "schema": { "type": "integer" } },
+          { "name": "beginTime", "in": "query", "schema": { "type": "string" } },
+          { "name": "endTime", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回 xlsx 二进制流",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": { "type": "string", "format": "binary" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/{id}": {
+      "get": {
+        "tags": ["隐患"],
+        "summary": "隐患详情（流转时间轴 + 附件分组）",
+        "description": "timeline 直接来自 hazard_flow，前端不用自己拼状态。files 按上报/整改/复查分组，前端做左右对比。",
+        "operationId": "getHazard",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "4001" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultHazardDetail" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/{id}/dispatch": {
+      "post": {
+        "tags": ["隐患"],
+        "summary": "派发整改（10→20）",
+        "description": "角色：SAFETY / MANAGER。必填 teamId + deadline（deadline 必须晚于当前时间，否则 10001）。并发：hazard.version 乐观锁，抢失败返回 40002 并提示被谁抢走。副作用：生成整改任务、发站内通知、注册到期预警。",
+        "operationId": "dispatchHazard",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "4001" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DispatchRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "失败 code=40001/40002/10001/20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultDispatch" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/{id}/rectify": {
+      "post": {
+        "tags": ["隐患"],
+        "summary": "提交整改（20/60→30）",
+        "description": "角色：该隐患的 assignee 班组长本人。必填 remark + fileIds 至少 1 张整改后照片。副作用：rectify_round+1（轮次按提交次数计），写 FLOW。",
+        "operationId": "rectifyHazard",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "4001" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RectifyRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "失败 code=40001/20003/40003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultRectify" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/{id}/inspect": {
+      "post": {
+        "tags": ["隐患"],
+        "summary": "复查（30→40 通过 / 30→20 驳回）",
+        "description": "角色：SAFETY / SUPERVISOR / MANAGER。result=1 通过 → status=40 并写 closed_time，撤销预警任务；result=2 驳回 → status=20，必须带 newDeadline，rectify_round+1，重新注册预警。红线：重大隐患不允许空期限驳回。",
+        "operationId": "inspectHazard",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "4001" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/InspectRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "失败 code=40001/10001/20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultInspect" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/{id}/void": {
+      "post": {
+        "tags": ["隐患"],
+        "summary": "作废（10/20→50）",
+        "description": "角色：MANAGER / ADMIN。必须填 reason。副作用：撤销预警、写 FLOW、逻辑删除标记。作废不是物理删除，台账仍可查。已闭环(40)作废需管理员审批。",
+        "operationId": "voidHazard",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "4001" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/VoidRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "失败 code=40001/20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hazards/{id}/urge": {
+      "post": {
+        "tags": ["隐患"],
+        "summary": "催办",
+        "description": "角色：SAFETY / MANAGER。同一隐患每天最多 1 次（Redis key = urge:{hazardId}:{yyyyMMdd}，TTL 24h），超限返回 40001。",
+        "operationId": "urgeHazard",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "4001" }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UrgeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "tags": ["通知"],
+        "summary": "我的通知列表",
+        "description": "按 sent_at 倒序，默认未读优先。type：DEADLINE_24H / OVERDUE / ESCALATE / URGE。",
+        "operationId": "listNotifications",
+        "parameters": [
+          { "name": "readFlag", "in": "query", "description": "0未读 1已读，不传为全部", "schema": { "type": "integer" } },
+          { "$ref": "#/components/parameters/PageNum" },
+          { "$ref": "#/components/parameters/PageSize" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultNotifyPage" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/unread-count": {
+      "get": {
+        "tags": ["通知"],
+        "summary": "未读数量（角标）",
+        "operationId": "unreadCount",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultUnreadCount" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/{id}/read": {
+      "post": {
+        "tags": ["通知"],
+        "summary": "标记单条已读",
+        "operationId": "readNotification",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "5001" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/read-all": {
+      "post": {
+        "tags": ["通知"],
+        "summary": "全部标记已读",
+        "operationId": "readAll",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Result" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dicts/{dictType}": {
+      "get": {
+        "tags": ["字典"],
+        "summary": "按类型取字典",
+        "description": "dictType：hazard_type（隐患类型）/ part（分项工程）/ role（项目角色）。前端下拉框用它，不硬编码枚举。",
+        "operationId": "getDict",
+        "parameters": [
+          { "name": "dictType", "in": "path", "required": true, "schema": { "type": "string", "enum": ["hazard_type", "part", "role"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultDictList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dicts": {
+      "get": {
+        "tags": ["字典"],
+        "summary": "一次性取全部字典（前端启动时缓存）",
+        "operationId": "listDicts",
+        "responses": {
+          "200": {
+            "description": "成功，data 为 dictType → 列表 的映射",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/ResultDictList" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit-logs": {
+      "get": {
+        "tags": ["审计"],
+        "summary": "审计日志查询（仅管理员）",
+        "description": "记录状态变更、权限变更、导出、越权尝试。只增不删。",
+        "operationId": "listAuditLogs",
+        "parameters": [
+          { "name": "projectId", "in": "query", "schema": { "type": "string" } },
+          { "name": "module", "in": "query", "description": "AUTH/PROJECT/HAZARD/FILE/EXPORT", "schema": { "type": "string" } },
+          { "name": "userId", "in": "query", "schema": { "type": "string" } },
+          { "name": "beginTime", "in": "query", "schema": { "type": "string" } },
+          { "name": "endTime", "in": "query", "schema": { "type": "string" } },
+          { "$ref": "#/components/parameters/PageNum" },
+          { "$ref": "#/components/parameters/PageSize" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功；非管理员 20003",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultAuditPage" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/detect": {
+      "post": {
+        "tags": ["AI(V2)"],
+        "summary": "YOLO 辅助识别（仅建议）",
+        "description": "返回结果只做表单预填，必须人工确认后提交。契约里的 notice 字段就是「AI 不判定」的合规落点，写进 ai_detect_record 表。",
+        "operationId": "aiDetect",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AiDetectRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultAiDetect" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/certificates": {
+      "get": {
+        "tags": ["证书(V2)"],
+        "summary": "证书列表",
+        "operationId": "listCertificates",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultCertList" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["证书(V2)"],
+        "summary": "新增证书",
+        "description": "身份证号需加密存储；expire_date 必填，否则到期预警无意义。",
+        "operationId": "createCertificate",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CertificateCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultCert" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/certificates/expiring": {
+      "get": {
+        "tags": ["证书(V2)"],
+        "summary": "即将到期证书（默认 30 天内）",
+        "operationId": "expiringCertificates",
+        "parameters": [
+          { "$ref": "#/components/parameters/ProjectId" },
+          { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，按 expireDate 升序",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultCertList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "tags": ["系统"],
+        "summary": "健康检查（探活，免鉴权）",
+        "operationId": "health",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResultHealth" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "登录后获取 token，请求头格式：Authorization: Bearer {token}（Bearer 与 token 之间必须有一个空格）"
+      }
+    },
+    "parameters": {
+      "ProjectId": {
+        "name": "projectId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" },
+        "example": "2001"
+      },
+      "ProjectIdRequired": {
+        "name": "projectId",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string" },
+        "example": "2001"
+      },
+      "PageNum": {
+        "name": "pageNum",
+        "in": "query",
+        "description": "页码，从 1 开始",
+        "schema": { "type": "integer", "minimum": 1, "default": 1 }
+      },
+      "PageSize": {
+        "name": "pageSize",
+        "in": "query",
+        "description": "每页条数，最大 100（超出被服务端压到 100）",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+      }
+    },
+    "schemas": {
+      "Result": {
+        "type": "object",
+        "description": "统一响应体",
+        "properties": {
+          "code": { "type": "integer", "description": "0=成功，其余为业务错误码", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "nullable": true, "description": "业务数据，无数据为 null" },
+          "traceId": { "type": "string", "description": "链路追踪 ID，报错时展示给后端排查", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultLogin": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/LoginVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultMe": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/MeVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultProjectRoleList": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectRoleVO" } },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultProject": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/ProjectVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultMemberList": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/MemberVO" } },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultTeam": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/TeamVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultTeamList": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/TeamVO" } },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultFile": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/FileVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultHazardCreated": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/HazardCreatedVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultHazardPage": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "total": { "type": "integer", "example": 36 },
+              "pageNum": { "type": "integer", "example": 1 },
+              "pageSize": { "type": "integer", "example": 10 },
+              "list": { "type": "array", "items": { "$ref": "#/components/schemas/HazardListItem" } }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultTodoPage": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "total": { "type": "integer", "example": 7 },
+              "pageNum": { "type": "integer", "example": 1 },
+              "pageSize": { "type": "integer", "example": 10 },
+              "list": { "type": "array", "items": { "$ref": "#/components/schemas/TodoItem" } }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultHazardDetail": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/HazardDetailVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultDispatch": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "integer", "example": 20 },
+              "deadline": { "type": "string", "example": "2026-11-15 18:00:00" }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultRectify": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "integer", "example": 30 },
+              "round": { "type": "integer", "example": 1 }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultInspect": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "integer", "example": 40 },
+              "round": { "type": "integer", "example": 1 }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultStats": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/HazardStatsVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultNotifyPage": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "total": { "type": "integer", "example": 12 },
+              "pageNum": { "type": "integer", "example": 1 },
+              "pageSize": { "type": "integer", "example": 10 },
+              "list": { "type": "array", "items": { "$ref": "#/components/schemas/NotifyVO" } }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultUnreadCount": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": { "count": { "type": "integer", "example": 3 } }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultDictList": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/DictItem" } },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultAuditPage": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": {
+            "type": "object",
+            "properties": {
+              "total": { "type": "integer", "example": 120 },
+              "pageNum": { "type": "integer", "example": 1 },
+              "pageSize": { "type": "integer", "example": 10 },
+              "list": { "type": "array", "items": { "$ref": "#/components/schemas/AuditLogVO" } }
+            }
+          },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultAiDetect": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/AiDetectVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultCert": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/CertificateVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultCertList": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/CertificateVO" } },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "ResultHealth": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string", "example": "ok" },
+          "data": { "$ref": "#/components/schemas/HealthVO" },
+          "traceId": { "type": "string", "example": "a1b2c3d4e5f6a7b8" }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["username", "password"],
+        "properties": {
+          "username": { "type": "string", "maxLength": 32, "example": "safety01" },
+          "password": { "type": "string", "maxLength": 64, "example": "123456" }
+        }
+      },
+      "UserBriefVO": {
+        "type": "object",
+        "description": "用户简要信息。id 为字符串（雪花 ID 超出 JS 安全整数）。",
+        "properties": {
+          "id": { "type": "string", "example": "1002" },
+          "username": { "type": "string", "example": "safety01" },
+          "realName": { "type": "string", "example": "张安全" },
+          "jobTitle": { "type": "string", "example": "安全员" }
+        }
+      },
+      "LoginVO": {
+        "type": "object",
+        "description": "登录返回。结构与《04-接口契约》3.1 一致：token + expiresIn + user。",
+        "properties": {
+          "token": { "type": "string", "example": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAyIn0.xxx" },
+          "expiresIn": { "type": "integer", "description": "秒", "example": 7200 },
+          "user": { "$ref": "#/components/schemas/UserBriefVO" }
+        }
+      },
+      "MeVO": {
+        "type": "object",
+        "description": "当前用户。结构与《04-接口契约》3.2 一致：user + projects。",
+        "properties": {
+          "user": { "$ref": "#/components/schemas/UserBriefVO" },
+          "projects": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectRoleVO" } }
+        }
+      },
+      "ProjectRoleVO": {
+        "type": "object",
+        "properties": {
+          "projectId": { "type": "string", "example": "2001" },
+          "projectName": { "type": "string", "example": "城东安置房一期" },
+          "roleCode": { "type": "string", "example": "SAFETY" },
+          "roleName": { "type": "string", "example": "安全员" },
+          "teamId": { "type": "string", "nullable": true, "example": null }
+        }
+      },
+      "ProjectVO": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "2001" },
+          "projectCode": { "type": "string", "example": "CE01" },
+          "projectName": { "type": "string", "example": "城东安置房一期" },
+          "address": { "type": "string", "example": "济南市历城区XX路" },
+          "constructionUnit": { "type": "string", "example": "中建某局" },
+          "managerUserId": { "type": "string", "example": "1101" },
+          "startDate": { "type": "string", "example": "2026-03-01" },
+          "endDate": { "type": "string", "example": "2027-12-31" },
+          "status": { "type": "integer", "description": "1在建 2停工 3竣工", "example": 1 },
+          "statusName": { "type": "string", "example": "在建" },
+          "myRoleCode": { "type": "string", "nullable": true, "example": "SAFETY" },
+          "myRoleName": { "type": "string", "nullable": true, "example": "安全员" },
+          "myTeamId": { "type": "string", "nullable": true, "example": null },
+          "platformAdmin": { "type": "boolean", "description": "是否平台管理员（可跨项目只读，不能代替项目角色做业务动作）", "example": false }
+        }
+      },
+      "ProjectCreateRequest": {
+        "type": "object",
+        "required": ["projectCode", "projectName", "managerUserId"],
+        "properties": {
+          "projectCode": { "type": "string", "maxLength": 32, "description": "项目编号，也是隐患单号前缀", "example": "CE02" },
+          "projectName": { "type": "string", "maxLength": 64, "example": "地铁3号线站点" },
+          "address": { "type": "string", "maxLength": 255 },
+          "constructionUnit": { "type": "string", "maxLength": 128 },
+          "managerUserId": { "type": "string", "description": "项目经理用户 ID" },
+          "startDate": { "type": "string", "example": "2026-11-01" },
+          "endDate": { "type": "string", "example": "2027-10-31" }
+        }
+      },
+      "ProjectUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "projectName": { "type": "string" },
+          "address": { "type": "string" },
+          "constructionUnit": { "type": "string" },
+          "managerUserId": { "type": "string" },
+          "startDate": { "type": "string" },
+          "endDate": { "type": "string" },
+          "status": { "type": "integer", "enum": [1, 2, 3] }
+        }
+      },
+      "MemberVO": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string", "example": "1002" },
+          "realName": { "type": "string", "example": "张安全" },
+          "jobTitle": { "type": "string", "example": "安全员" },
+          "phone": { "type": "string", "example": "13800000001" },
+          "roleCode": { "type": "string", "example": "SAFETY" },
+          "roleName": { "type": "string", "example": "安全员" },
+          "teamId": { "type": "string", "nullable": true, "example": null },
+          "joinedAt": { "type": "string", "example": "2026-11-12 08:00:00" }
+        }
+      },
+      "MemberAddRequest": {
+        "type": "object",
+        "required": ["userId", "roleCode"],
+        "properties": {
+          "userId": { "type": "string", "example": "1102" },
+          "roleCode": {
+            "type": "string",
+            "enum": ["ADMIN", "MANAGER", "SAFETY", "TEAM_LEADER", "SUPERVISOR"],
+            "example": "TEAM_LEADER"
+          },
+          "teamId": { "type": "string", "nullable": true, "description": "仅 TEAM_LEADER 需要绑定班组", "example": "2101" }
+        }
+      },
+      "MemberRoleRequest": {
+        "type": "object",
+        "required": ["roleCode"],
+        "properties": {
+          "roleCode": { "type": "string", "enum": ["ADMIN", "MANAGER", "SAFETY", "TEAM_LEADER", "SUPERVISOR"] }
+        }
+      },
+      "TeamVO": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "2101" },
+          "teamName": { "type": "string", "example": "架子班" },
+          "leaderUserId": { "type": "string", "nullable": true, "example": "1102" },
+          "leaderName": { "type": "string", "nullable": true, "example": "李班" },
+          "phone": { "type": "string", "nullable": true, "example": "13900000002" },
+          "memberCount": { "type": "integer", "example": 6 }
+        }
+      },
+      "TeamCreateRequest": {
+        "type": "object",
+        "required": ["teamName"],
+        "properties": {
+          "teamName": { "type": "string", "maxLength": 64, "example": "架子班" },
+          "leaderUserId": { "type": "string", "example": "1102" },
+          "phone": { "type": "string", "example": "13900000002" }
+        }
+      },
+      "FileVO": {
+        "type": "object",
+        "properties": {
+          "fileId": { "type": "string", "example": "301" },
+          "fileName": { "type": "string", "example": "IMG_20261112_0912.jpg" },
+          "fileSize": { "type": "integer", "example": 1834210 },
+          "mimeType": { "type": "string", "example": "image/jpeg" },
+          "sha256": { "type": "string", "example": "9f86d081884c7d65..." },
+          "url": { "type": "string", "description": "预签名访问地址，15 分钟有效", "example": "http://minio:9000/safety-loop/hazard/2026/11/12/xxx.jpg?X-Amz-Signature=..." }
+        }
+      },
+      "HazardCreateRequest": {
+        "type": "object",
+        "required": ["projectId", "title", "level", "fileIds"],
+        "properties": {
+          "projectId": { "type": "string", "example": "2001" },
+          "title": { "type": "string", "minLength": 2, "maxLength": 128, "example": "3号楼2层东侧临边无防护" },
+          "description": { "type": "string", "maxLength": 1024, "example": "临边处未设置防护栏杆，作业人员有坠落风险" },
+          "hazardTypeCode": { "type": "string", "description": "字典 hazard_type", "example": "NP_EDGE" },
+          "partCode": { "type": "string", "description": "字典 part", "example": "MAIN" },
+          "level": { "type": "integer", "enum": [1, 2], "description": "1一般 2重大", "example": 2 },
+          "locationText": { "type": "string", "maxLength": 255, "example": "3号楼2层东侧5-6轴" },
+          "lng": { "type": "number", "format": "double", "example": 117.123456 },
+          "lat": { "type": "number", "format": "double", "example": 36.654321 },
+          "fileIds": { "type": "array", "items": { "type": "string" }, "minItems": 1, "example": ["301", "302"] },
+          "aiSuggested": { "type": "object", "nullable": true, "description": "AI 建议原样透传，不写正式字段", "example": { "raw": "{\"cls\":\"NO_HELMET\",\"conf\":0.87}" } }
+        }
+      },
+      "HazardCreatedVO": {
+        "type": "object",
+        "properties": {
+          "hazardId": { "type": "string", "example": "4001" },
+          "hazardNo": { "type": "string", "example": "CE01-HZ-20261112-0001" },
+          "status": { "type": "integer", "example": 10 }
+        }
+      },
+      "HazardListItem": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "4001" },
+          "hazardNo": { "type": "string", "example": "CE01-HZ-20261112-0001" },
+          "title": { "type": "string", "example": "3号楼2层东侧临边无防护" },
+          "level": { "type": "integer", "example": 2 },
+          "levelText": { "type": "string", "example": "重大" },
+          "status": { "type": "integer", "example": 20 },
+          "statusText": { "type": "string", "example": "整改中" },
+          "hazardTypeCode": { "type": "string", "example": "NP_EDGE" },
+          "hazardTypeName": { "type": "string", "example": "临边无防护" },
+          "assigneeTeamId": { "type": "string", "nullable": true, "example": "2101" },
+          "assigneeTeamName": { "type": "string", "nullable": true, "example": "架子班" },
+          "deadline": { "type": "string", "nullable": true, "example": "2026-11-15 18:00:00" },
+          "overdue": { "type": "boolean", "example": false },
+          "remainHours": { "type": "integer", "nullable": true, "description": "距期限剩余小时，负数或 0 表示逾期", "example": 20 },
+          "coverUrl": { "type": "string", "nullable": true, "example": "http://minio:9000/.../thumb_301.jpg" }
+        }
+      },
+      "TodoItem": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "4001" },
+          "hazardNo": { "type": "string", "example": "CE01-HZ-20261112-0001" },
+          "title": { "type": "string", "example": "3号楼2层东侧临边无防护" },
+          "projectId": { "type": "string", "example": "2001" },
+          "projectName": { "type": "string", "example": "城东安置房一期" },
+          "status": { "type": "integer", "example": 20 },
+          "statusText": { "type": "string", "example": "整改中" },
+          "deadline": { "type": "string", "example": "2026-11-15 18:00:00" },
+          "remainHours": { "type": "integer", "example": 20 },
+          "overdue": { "type": "boolean", "example": false }
+        }
+      },
+      "HazardDetailVO": {
+        "type": "object",
+        "properties": {
+          "hazard": { "$ref": "#/components/schemas/HazardListItem" },
+          "description": { "type": "string", "example": "临边处未设置防护栏杆，作业人员有坠落风险" },
+          "reportUserName": { "type": "string", "example": "张安全" },
+          "reportTime": { "type": "string", "example": "2026-11-12 09:12:00" },
+          "rectifyRound": { "type": "integer", "example": 1 },
+          "locationText": { "type": "string", "example": "3号楼2层东侧5-6轴" },
+          "files": { "$ref": "#/components/schemas/HazardFileGroup" },
+          "timeline": { "type": "array", "items": { "$ref": "#/components/schemas/TimelineItem" } }
+        }
+      },
+      "HazardFileGroup": {
+        "type": "object",
+        "properties": {
+          "report": { "type": "array", "items": { "$ref": "#/components/schemas/FileItem" } },
+          "rectify": { "type": "array", "items": { "$ref": "#/components/schemas/FileItem" } },
+          "inspect": { "type": "array", "items": { "$ref": "#/components/schemas/FileItem" } }
+        }
+      },
+      "FileItem": {
+        "type": "object",
+        "properties": {
+          "fileId": { "type": "string", "example": "301" },
+          "url": { "type": "string", "example": "http://minio:9000/.../xxx.jpg?X-Amz-Signature=..." }
+        }
+      },
+      "TimelineItem": {
+        "type": "object",
+        "properties": {
+          "actionCode": { "type": "string", "enum": ["REPORT", "DISPATCH", "RECTIFY", "INSPECT_PASS", "INSPECT_REJECT", "VOID", "ESCALATE", "URGE"], "example": "DISPATCH" },
+          "actionText": { "type": "string", "example": "派发至架子班" },
+          "operatorName": { "type": "string", "example": "张安全" },
+          "operatorRole": { "type": "string", "description": "操作时角色快照", "example": "SAFETY" },
+          "createdAt": { "type": "string", "example": "2026-11-12 09:20:00" },
+          "remark": { "type": "string", "nullable": true, "example": "按 JGJ 80-2016 设置防护栏杆" }
+        }
+      },
+      "DispatchRequest": {
+        "type": "object",
+        "required": ["teamId", "deadline"],
+        "properties": {
+          "teamId": { "type": "string", "example": "2101" },
+          "assigneeUserId": { "type": "string", "description": "指定责任人；不传则用班组长", "example": "1102" },
+          "deadline": { "type": "string", "description": "必须晚于当前时间；一般默认 3 天、重大 1 天", "example": "2026-11-15 18:00:00" },
+          "remark": { "type": "string", "maxLength": 512, "example": "按 JGJ 80-2016 设置防护栏杆，高度不低于 1.2m" }
+        }
+      },
+      "RectifyRequest": {
+        "type": "object",
+        "required": ["remark", "fileIds"],
+        "properties": {
+          "remark": { "type": "string", "maxLength": 512, "example": "已补设防护栏杆，高度 1.25m" },
+          "fileIds": { "type": "array", "items": { "type": "string" }, "minItems": 1, "example": ["310", "311"] }
+        }
+      },
+      "InspectRequest": {
+        "type": "object",
+        "required": ["result"],
+        "properties": {
+          "result": { "type": "integer", "enum": [1, 2], "description": "1通过（→40） 2驳回（→20）", "example": 1 },
+          "remark": { "type": "string", "maxLength": 512, "example": "现场核验防护栏杆已到位" },
+          "fileIds": { "type": "array", "items": { "type": "string" }, "example": ["320"] },
+          "newDeadline": { "type": "string", "nullable": true, "description": "result=2 时必填，否则 10001", "example": "2026-11-16 18:00:00" }
+        }
+      },
+      "VoidRequest": {
+        "type": "object",
+        "required": ["reason"],
+        "properties": {
+          "reason": { "type": "string", "maxLength": 512, "example": "重复上报，与 CE01-HZ-20261111-0008 为同一隐患" }
+        }
+      },
+      "UrgeRequest": {
+        "type": "object",
+        "properties": {
+          "remark": { "type": "string", "maxLength": 255, "example": "请尽快完成整改" }
+        }
+      },
+      "HazardStatsVO": {
+        "type": "object",
+        "properties": {
+          "total": { "type": "integer", "example": 36 },
+          "pendingDispatch": { "type": "integer", "example": 4 },
+          "rectifying": { "type": "integer", "example": 12 },
+          "pendingInspect": { "type": "integer", "example": 6 },
+          "closed": { "type": "integer", "example": 12 },
+          "overdue": { "type": "integer", "example": 3 },
+          "closeRate": { "type": "number", "format": "double", "example": 0.57 },
+          "byType": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": { "type": "string", "example": "NP_HELMET" },
+                "name": { "type": "string", "example": "未戴安全帽" },
+                "count": { "type": "integer", "example": 15 }
+              }
+            }
+          },
+          "byPart": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": { "type": "string", "example": "MAIN" },
+                "name": { "type": "string", "example": "主体" },
+                "count": { "type": "integer", "example": 20 }
+              }
+            }
+          },
+          "trend": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": { "type": "string", "example": "2026-11-06" },
+                "report": { "type": "integer", "example": 5 },
+                "close": { "type": "integer", "example": 4 }
+              }
+            }
+          }
+        }
+      },
+      "NotifyVO": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "5001" },
+          "type": { "type": "string", "enum": ["DEADLINE_24H", "OVERDUE", "ESCALATE", "URGE"], "example": "DEADLINE_24H" },
+          "title": { "type": "string", "example": "隐患即将到期" },
+          "content": { "type": "string", "example": "CE01-HZ-20261112-0001 距整改期限不足 24 小时" },
+          "projectId": { "type": "string", "example": "2001" },
+          "hazardId": { "type": "string", "nullable": true, "example": "4001" },
+          "readFlag": { "type": "integer", "example": 0 },
+          "sentAt": { "type": "string", "example": "2026-11-14 18:00:00" }
+        }
+      },
+      "DictItem": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string", "example": "NP_HELMET" },
+          "name": { "type": "string", "example": "未戴安全帽" },
+          "sort": { "type": "integer", "example": 1 }
+        }
+      },
+      "AuditLogVO": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "6001" },
+          "projectId": { "type": "string", "nullable": true, "example": "2001" },
+          "userId": { "type": "string", "example": "1002" },
+          "userName": { "type": "string", "example": "张安全" },
+          "module": { "type": "string", "example": "HAZARD" },
+          "action": { "type": "string", "example": "DISPATCH" },
+          "targetId": { "type": "string", "nullable": true, "example": "4001" },
+          "requestUri": { "type": "string", "example": "/api/hazards/4001/dispatch" },
+          "httpMethod": { "type": "string", "example": "POST" },
+          "ip": { "type": "string", "example": "192.168.26.1" },
+          "createdAt": { "type": "string", "example": "2026-11-12 09:20:00" }
+        }
+      },
+      "AiDetectRequest": {
+        "type": "object",
+        "required": ["fileId"],
+        "properties": {
+          "fileId": { "type": "string", "example": "301" }
+        }
+      },
+      "AiDetectVO": {
+        "type": "object",
+        "properties": {
+          "detected": { "type": "boolean", "example": true },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cls": { "type": "string", "example": "NO_HELMET" },
+                "clsName": { "type": "string", "example": "未戴安全帽" },
+                "conf": { "type": "number", "format": "double", "example": 0.87 },
+                "bbox": { "type": "array", "items": { "type": "number" }, "example": [120, 88, 300, 410] }
+              }
+            }
+          },
+          "suggestHazardTypeCode": { "type": "string", "example": "NP_HELMET" },
+          "notice": { "type": "string", "example": "AI 结果仅作参考，需人工复核后提交" }
+        }
+      },
+      "CertificateVO": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "example": "7001" },
+          "projectId": { "type": "string", "example": "2001" },
+          "holderName": { "type": "string", "example": "王电工" },
+          "certType": { "type": "string", "example": "电工" },
+          "certNo": { "type": "string", "example": "T123456789" },
+          "issueDate": { "type": "string", "example": "2023-05-01" },
+          "expireDate": { "type": "string", "example": "2027-04-30" },
+          "warnDays": { "type": "integer", "example": 30 },
+          "fileId": { "type": "string", "nullable": true, "example": "330" },
+          "daysToExpire": { "type": "integer", "example": 158 }
+        }
+      },
+      "CertificateCreateRequest": {
+        "type": "object",
+        "required": ["holderName", "certType", "expireDate"],
+        "properties": {
+          "holderName": { "type": "string", "example": "王电工" },
+          "idCardNo": { "type": "string", "description": "加密存储", "example": "3701**********1234" },
+          "certType": { "type": "string", "description": "塔吊/电工/焊工/架子工", "example": "电工" },
+          "certNo": { "type": "string", "example": "T123456789" },
+          "issueDate": { "type": "string", "example": "2023-05-01" },
+          "expireDate": { "type": "string", "example": "2027-04-30" },
+          "fileId": { "type": "string", "example": "330" },
+          "warnDays": { "type": "integer", "default": 30 }
+        }
+      },
+      "HealthVO": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "example": "UP" },
+          "time": { "type": "string", "example": "2026-11-23 10:00:00" },
+          "app": { "type": "string", "example": "safety-loop" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/safety_loop?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false
+    username: 你的数据库账号
+    password: 你的数据库密码
+  data:
+    redis:
+      host: 你的Redis地址
+      port: 6379
+      password: 你的Redis密码
+      database: 0
+
+minio:
+  endpoint: http://127.0.0.1:9000
+  access-key-id: 你的accessKey
+  access-key-secret: 你的secretKey
+  bucket-name: safety-loop
