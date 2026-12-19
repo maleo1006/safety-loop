@@ -14,5 +14,8 @@ public class MeVO {
 
     private UserBriefVO user;
 
+    /** 我是否平台管理员（全局身份）。前端据此进入 /admin 工作区 */
+    private Boolean platformAdmin;
+
     private List<ProjectRoleVO> projects;
 }

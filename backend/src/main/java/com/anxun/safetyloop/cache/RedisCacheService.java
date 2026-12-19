@@ -52,4 +52,10 @@ public class RedisCacheService implements CacheService {
         }
         return value == null ? 0L : value;
     }
+
+    @Override
+    public boolean setIfAbsent(String key, String value, Duration ttl) {
+        Boolean ok = redisTemplate.opsForValue().setIfAbsent(key, value, ttl);
+        return Boolean.TRUE.equals(ok);
+    }
 }

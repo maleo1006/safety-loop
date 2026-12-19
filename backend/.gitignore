@@ -1,27 +1,21 @@
-# IDEA
-.idea/
-*.iml
-*.iws
-*.ipr
-out/
 
-# 编译产物
+# Maven
 target/
 build/
-!src/main/resources/application-dev.example.yml
+*.class
 
-# 本地私有配置
-backend/src/main/resources/application-dev.yml
-backend/src/main/resources/application-prod.yml
-
-# 日志
-logs/
+# Logs
 *.log
+logs/
 
-# 系统文件
-.DS_Store
-Thumbs.db
+# Local environment configuration
+src/main/resources/application-dev.yml
+src/main/resources/application-prod.yml
 
-# 环境变量、密钥文件
-.env
-*.env
+# IDE
+.idea/
+*.iml
+
+# Local files
+*.local.yml
+*.local.yaml

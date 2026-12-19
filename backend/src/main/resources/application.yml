@@ -9,6 +9,11 @@ spring:
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: GMT+8
+  servlet:
+    multipart:
+      # 与 FileServiceImpl 的 10MB 上限对齐（超限会被 MaxUploadSizeExceededException 兜住 → 400）
+      max-file-size: 10MB
+      max-request-size: 20MB
 
 mybatis-plus:
   configuration:
@@ -22,10 +27,15 @@ mybatis-plus:
 
 app:
   jwt:
-    secret: ${JWT_SECRET:safety-loop-dev-secret-key-please-change-in-prod-2026}
+    # P0-1：不再提供默认密钥。生产必须通过环境变量 JWT_SECRET 注入（>=32 字节，启动时校验）。
+    # 开发环境的密钥写在 application-dev.yml（该文件已 gitignore，模板见 application-dev.example.yml）。
+    secret: ${JWT_SECRET:}
     expire-seconds: 7200
   cache:
     type: ${CACHE_TYPE:redis}
+  cors:
+    # 开发默认全放行；生产改成逗号分隔的前端域名白名单，如 https://safety.example.com
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:*}
 
 springdoc:
   swagger-ui:

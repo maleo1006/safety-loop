@@ -59,4 +59,18 @@ public class LocalCacheService implements CacheService {
         // 简化实现：进程内计数，不做逐日过期细分；上线由 Redis 的 INCR + EXPIRE 承担
         return counters.computeIfAbsent(key, k -> new AtomicLong(0)).incrementAndGet();
     }
+
+    @Override
+    public boolean setIfAbsent(String key, String value, Duration ttl) {
+        Entry fresh = new Entry(value, System.currentTimeMillis() + ttl.toMillis());
+        Entry existing = store.putIfAbsent(key, fresh);
+        if (existing == null) {
+            return true;
+        }
+        // 已过期的那条不算"存在"，用 replace 原子替换（replace 会校验旧值，被别的线程换过就失败）
+        if (existing.expired()) {
+            return store.replace(key, existing, fresh);
+        }
+        return false;
+    }
 }

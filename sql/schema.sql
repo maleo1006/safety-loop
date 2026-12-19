@@ -1,8 +1,9 @@
 -- ============================================================
 -- 安巡 SafetyLoop · 施工隐患闭环管理平台
--- schema.sql  V1 建表脚本
+-- schema.sql  V1.1 建表脚本（v1.2 权限模型：成员用 status 离场/回归，不用逻辑删除）
 -- 数据库: MySQL 8.0  字符集: utf8mb4  引擎: InnoDB
 -- 用法: mysql -uroot -p < schema.sql
+-- ⚠️ 本脚本含 DROP DATABASE，仅限本地开发环境重建库用，严禁进入生产部署流程
 -- ============================================================
 
 DROP DATABASE IF EXISTS safety_loop;
@@ -59,7 +60,7 @@ CREATE TABLE project_member (
   id          BIGINT      NOT NULL,
   project_id  BIGINT      NOT NULL,
   user_id     BIGINT      NOT NULL,
-  role_code   VARCHAR(32) NOT NULL COMMENT 'ADMIN/MANAGER/SAFETY/TEAM_LEADER/SUPERVISOR',
+  role_code   VARCHAR(32) NOT NULL COMMENT '项目角色: MANAGER/SAFETY/TEAM_LEADER/SUPERVISOR（平台管理员不是角色，是 sys_user.platform_admin）',
   team_id     BIGINT      DEFAULT NULL COMMENT '仅班组长绑定班组',
   status      TINYINT     NOT NULL DEFAULT 1 COMMENT '1在岗 0离场',
   joined_at   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,

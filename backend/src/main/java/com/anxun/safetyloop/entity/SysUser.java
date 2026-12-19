@@ -34,7 +34,7 @@ public class SysUser {
 
     /**
      * 1 = 平台管理员。只影响"读"：可跨项目查看；不能代替项目内角色做派发、整改、验收等业务动作。
-     * 见 ProjectAuthHelper 的 requireReadAccess / requireRole 分工。
+     * 见 permission/ProjectPermissionService 的 requireReadAccess / requireRole 分工。
      */
     private Integer platformAdmin;
 

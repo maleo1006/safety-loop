@@ -1,0 +1,205 @@
+/* 全局视觉规范（前端方案 §4.1/§9）：浅色后台、左侧 220px 导航、顶部 60px、白卡片内容区 */
+
+:root {
+  --sl-bg: #f0f2f5;
+  --sl-card: #ffffff;
+  --sl-primary: #409eff;
+  --sl-border: #e4e7ed;
+  --sl-text-secondary: #909399;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  background: var(--sl-bg);
+  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif;
+  font-size: 14px;
+  color: #303133;
+}
+
+.page {
+  padding: 16px;
+}
+
+.page-card {
+  background: var(--sl-card);
+  border-radius: 4px;
+  padding: 16px;
+}
+
+.page-card + .page-card {
+  margin-top: 16px;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.page-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.page-header .sub {
+  color: var(--sl-text-secondary);
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+/* 只读监督标识（前端方案 §9：只读页面要有清晰标识） */
+.readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: #fdf6ec;
+  color: #e6a23c;
+  border: 1px solid #faecd8;
+  font-size: 12px;
+}
+
+/* 布局 */
+.layout-root {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.layout-aside {
+  width: 220px;
+  flex-shrink: 0;
+  background: #001529;
+  display: flex;
+  flex-direction: column;
+  transition: width 0.2s;
+}
+
+.layout-aside.collapsed {
+  width: 64px;
+}
+
+.layout-brand {
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.layout-brand .short {
+  display: none;
+}
+
+.layout-aside.collapsed .layout-brand .full { display: none; }
+.layout-aside.collapsed .layout-brand .short { display: inline; }
+
+.layout-menu {
+  flex: 1;
+  overflow-y: auto;
+  border-right: none !important;
+}
+
+.layout-menu .el-menu { background: transparent; }
+
+.layout-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.layout-header {
+  height: 60px;
+  background: var(--sl-card);
+  border-bottom: 1px solid var(--sl-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  flex-shrink: 0;
+}
+
+.layout-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.layout-body {
+  flex: 1;
+  overflow-y: auto;
+  background: var(--sl-bg);
+}
+
+/* 统计卡片 */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 16px;
+}
+
+.stat-card {
+  background: var(--sl-card);
+  border-radius: 4px;
+  padding: 16px;
+}
+
+.stat-card .label {
+  color: var(--sl-text-secondary);
+  font-size: 12px;
+}
+
+.stat-card .value {
+  font-size: 26px;
+  font-weight: 700;
+  margin-top: 6px;
+}
+
+.stat-card .value.danger { color: #f56c6c; }
+.stat-card .value.warning { color: #e6a23c; }
+.stat-card .value.success { color: #67c23a; }
+.stat-card .value.primary { color: var(--sl-primary); }
+
+/* 时间线图片组 */
+.photo-group-title {
+  font-weight: 600;
+  margin: 8px 0;
+}
+
+.photo-wall {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.photo-wall .el-image {
+  width: 96px;
+  height: 96px;
+  border-radius: 4px;
+  border: 1px solid var(--sl-border);
+}
+
+/* 页头右侧操作区（替代非法的 template #actions） */
+.header-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

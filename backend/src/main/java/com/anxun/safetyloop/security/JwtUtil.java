@@ -31,8 +31,13 @@ public class JwtUtil {
 
     @PostConstruct
     public void init() {
-        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
-            throw new IllegalStateException("app.jwt.secret 长度不足 32 字节，请检查配置");
+        if (secret == null || secret.isBlank()) {
+            // P0-1：密钥缺失即拒绝启动。生产用 JWT_SECRET 环境变量，开发写在 application-dev.yml。
+            throw new IllegalStateException("app.jwt.secret 未配置：生产环境必须设置 JWT_SECRET 环境变量"
+                    + "（>=32 字节）；开发环境在 application-dev.yml 中配置（模板见 application-dev.example.yml）");
+        }
+        if (secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("app.jwt.secret 长度不足 32 字节（HS256 要求 256 bit），请检查配置");
         }
         this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
     }

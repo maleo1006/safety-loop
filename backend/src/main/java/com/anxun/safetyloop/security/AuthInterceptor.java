@@ -3,6 +3,8 @@ package com.anxun.safetyloop.security;
 import com.anxun.safetyloop.cache.CacheService;
 import com.anxun.safetyloop.common.BizException;
 import com.anxun.safetyloop.common.ResultCode;
+import com.anxun.safetyloop.entity.SysUser;
+import com.anxun.safetyloop.mapper.SysUserMapper;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -11,9 +13,21 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.time.Duration;
+
 /**
- * 认证拦截器：解析 Authorization: Bearer {token}，写入 UserContext。
- * 黑名单校验走 CacheService（本地内存 / 上线 Redis），实现登出立即失效。
+ * 认证拦截器：解析 Authorization: Bearer {token}，校验黑名单与用户状态，写入 UserContext。
+ *
+ * 三道检查，顺序固定：
+ *   1. token 本身有效（签名 + 过期时间）
+ *   2. token 未被拉黑（登出即时失效，走 CacheService）
+ *   3. 用户仍然存在且启用（禁用账号的旧 token 立即失效——P0-2）
+ *
+ * 降级策略（v1.2，对齐《项目Review》P0-3）：
+ *   - 黑名单校验 fail-CLOSED：缓存异常时拒绝请求（503），不再放行。
+ *     撤销机制是安全边界，不能在依赖不可用时静默失效。
+ *   - 用户状态快照 fail-open 到数据库：缓存只是减压手段，读不到就查库，
+ *     正确性始终以库为准。禁用/启用账号时由管理端主动清缓存（最长 60 秒脏窗口）。
  */
 @Slf4j
 @Component
@@ -21,9 +35,13 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class AuthInterceptor implements HandlerInterceptor {
 
     public static final String BLACKLIST_PREFIX = "auth:blacklist:";
+    /** 用户状态快照：值格式 "1|1"（status|platformAdmin），TTL 60s */
+    public static final String USER_SNAPSHOT_PREFIX = "auth:user:";
+    private static final Duration USER_SNAPSHOT_TTL = Duration.ofSeconds(60);
 
     private final JwtUtil jwtUtil;
     private final CacheService cacheService;
+    private final SysUserMapper sysUserMapper;
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
@@ -41,7 +59,14 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         Long userId = Long.valueOf(claims.getSubject());
         String username = claims.get("username", String.class);
-        UserContext.set(new LoginUser(userId, username));
+
+        SysUser user = loadUser(userId);
+        if (user == null || user.getStatus() == null || user.getStatus() == 0) {
+            throw new BizException(ResultCode.UNAUTHORIZED, "账号已被禁用或已删除，请联系管理员");
+        }
+
+        UserContext.set(new LoginUser(userId, username, user.getRealName(),
+                user.getPlatformAdmin() != null && user.getPlatformAdmin() == 1));
         return true;
     }
 
@@ -52,24 +77,52 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     /**
-     * 黑名单校验的降级策略。
-     *
-     * 背景：拦截器对每个请求都查一次缓存，缓存（Redis）一挂，所有接口连带鉴权一起失败——
-     * 2026-11-13 实测就出现过：Redis 不可达时 /me 返回 90001，登录成功但后续全挂。
-     *
-     * 决定：缓存异常时降级放行，只记 warn 日志。
-     * 依据：黑名单只负责"登出后提前失效"，token 自身仍有签名校验 + 2 小时过期兜底，
-     * 不是唯一的安全边界。可用性优先。
-     *
-     * 代价（记录在案）：Redis 挂掉期间，已登出的 token 在过期前仍可能被接受。
-     * 上线后由 W6 的监控告警覆盖这个窗口。
+     * 黑名单校验：fail-closed。
+     * 缓存不可用时抛 503（CACHE_UNAVAILABLE），绝不降级放行——
+     * "登出后的 token 在过期前仍可能被接受"这个口子在 v1.2 被正式关闭。
      */
     private boolean isBlacklisted(String token) {
         try {
             return cacheService.exists(BLACKLIST_PREFIX + token);
         } catch (Exception e) {
-            log.warn("缓存不可用，黑名单校验降级放行: {}", e.getMessage());
-            return false;
+            log.error("缓存不可用，黑名单校验拒绝请求（fail-closed）: {}", e.getMessage());
+            throw new BizException(ResultCode.CACHE_UNAVAILABLE);
         }
+    }
+
+    /**
+     * 用户状态快照：cache-aside。
+     * 命中 → 直接组装（不再查库）；未命中/缓存异常 → 查库并回填。
+     * 缓存挂掉只影响性能，不影响正确性。
+     */
+    private SysUser loadUser(Long userId) {
+        String key = USER_SNAPSHOT_PREFIX + userId;
+        String cached = null;
+        try {
+            cached = cacheService.get(key);
+        } catch (Exception e) {
+            log.warn("用户快照缓存不可用，回退查库: {}", e.getMessage());
+        }
+        if (cached != null) {
+            String[] parts = cached.split("\\|");
+            SysUser u = new SysUser();
+            u.setId(userId);
+            u.setStatus(Integer.valueOf(parts[0]));
+            u.setPlatformAdmin(Integer.valueOf(parts[1]));
+            u.setRealName(parts.length > 2 ? parts[2] : null);
+            return u;
+        }
+        SysUser user = sysUserMapper.selectById(userId);
+        if (user != null && user.getStatus() != null && user.getStatus() == 1) {
+            String snapshot = user.getStatus() + "|"
+                    + (user.getPlatformAdmin() == null ? 0 : user.getPlatformAdmin()) + "|"
+                    + (user.getRealName() == null ? "" : user.getRealName());
+            try {
+                cacheService.set(key, snapshot, USER_SNAPSHOT_TTL);
+            } catch (Exception e) {
+                log.warn("用户快照缓存写入失败（不影响本次请求）: {}", e.getMessage());
+            }
+        }
+        return user;
     }
 }

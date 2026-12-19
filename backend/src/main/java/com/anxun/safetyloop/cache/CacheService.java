@@ -20,4 +20,11 @@ public interface CacheService {
 
     /** 原子自增，用于隐患单号等序列；不存在时从 1 开始。 */
     long increment(String key, Duration ttl);
+
+    /**
+     * SETNX：key 不存在才写入，返回是否写入成功。
+     * 用途：催办"一天只能一次"的限流、定时任务幂等。
+     * 不用 get + set 拼：那中间有检查-写入间隙，并发下两个请求都能进去。
+     */
+    boolean setIfAbsent(String key, String value, Duration ttl);
 }
