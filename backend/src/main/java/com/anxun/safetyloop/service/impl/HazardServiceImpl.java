@@ -29,6 +29,9 @@ import com.anxun.safetyloop.mapper.HazardMapper;
 import com.anxun.safetyloop.mapper.InspectRecordMapper;
 import com.anxun.safetyloop.mapper.ProjectTeamMapper;
 import com.anxun.safetyloop.mapper.SysDictMapper;
+import com.anxun.safetyloop.messaging.event.HazardEvent;
+import com.anxun.safetyloop.messaging.event.HazardEventType;
+import com.anxun.safetyloop.messaging.outbox.OutboxEventService;
 import com.anxun.safetyloop.permission.DataScope;
 import com.anxun.safetyloop.permission.DataScopeContext;
 import com.anxun.safetyloop.permission.ProjectPermissionService;
@@ -56,11 +59,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -79,6 +78,7 @@ public class HazardServiceImpl implements HazardService {
     private final FileService fileService;
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
+    private final OutboxEventService outboxEventService;
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
 
@@ -87,6 +87,7 @@ public class HazardServiceImpl implements HazardService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HazardCreateVO create(HazardCreateRequest req) {
+        log.info("隐患上班：{}", req);
         // 上报权限：班组长禁止（前端方案 §1.3/§3.6），平台管理员也不行（现场动作归项目班子）
         var project = permission.requireProject(req.getProjectId());
         permission.requireRole(project, RoleNames.MANAGER, RoleNames.SAFETY, RoleNames.SUPERVISOR);
@@ -140,6 +141,7 @@ public class HazardServiceImpl implements HazardService {
 
     @Override
     public PageResult<HazardVO> page(HazardQuery query) {
+        log.info("隐患查询: {}", query);
         if (query.getProjectId() == null) {
             throw new BizException(ResultCode.PARAM_ERROR, "projectId 必填");
         }
@@ -195,6 +197,7 @@ public class HazardServiceImpl implements HazardService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HazardVO dispatch(Long hazardId, HazardDispatchRequest req) {
+        log.info("隐患派发：{},{}",hazardId,req);
         Hazard hazard = loadHazard(hazardId);
         var project = permission.requireProject(hazard.getProjectId());
         permission.requireRole(project, RoleNames.MANAGER, RoleNames.SAFETY);
@@ -213,6 +216,7 @@ public class HazardServiceImpl implements HazardService {
             throw new BizException(ResultCode.PARAM_ERROR, "整改期限必须晚于当前时间");
         }
 
+        // 1. 更新隐患状态及责任人
         hazard.setStatus(toStatus);
         hazard.setAssigneeTeamId(team.getId());
         hazard.setAssigneeUserId(team.getLeaderUserId());
@@ -222,12 +226,24 @@ public class HazardServiceImpl implements HazardService {
             throw new BizException(ResultCode.HAZARD_ALREADY_DISPATCHED);
         }
 
+        // 2. 写入流程记录
         writeFlow(hazard.getProjectId(), hazardId, FlowAction.DISPATCH, from, toStatus,
                 req.getRemark(), req.getDeadline());
 
+        // 3. 写入审计日志
         auditService.record(hazard.getProjectId(), "HAZARD", "HAZARD_DISPATCH", hazardId, Map.of(
                 "teamId", team.getId(), "assigneeUserId", team.getLeaderUserId(),
                 "deadline", String.valueOf(req.getDeadline())));
+
+        // 4. 写入Outbox
+        Long operatorId = permission.currentUserId();
+        appendHazardEvent(
+                HazardEventType.DISPATCHED,
+                hazard,
+                operatorId,
+                operatorId,
+                null
+        );
         return refreshed(hazardId, hazard.getProjectId());
     }
 
@@ -236,6 +252,7 @@ public class HazardServiceImpl implements HazardService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HazardVO rectify(Long hazardId, HazardRectifyRequest req) {
+        log.info("隐患整改提交：{},{}",hazardId,req);
         Hazard hazard = loadHazard(hazardId);
         permission.requireProject(hazard.getProjectId());
         ProjectMember member = permission.requireMember(hazard.getProjectId());
@@ -250,22 +267,45 @@ public class HazardServiceImpl implements HazardService {
         int from = hazard.getStatus();
         int toStatus = HazardStateMachine.transit(from, HazardStateMachine.RECTIFY);
 
+        // 校验整改照片
         for (Long fileId : req.getFileIds()) {
             fileService.requireFileExists(fileId);
         }
 
+        // 1. 更新隐患状态和整改轮次
         hazard.setStatus(toStatus);
         hazard.setRectifyRound(hazard.getRectifyRound() + 1);
         if (hazardMapper.updateById(hazard) == 0) {
             throw new BizException(ResultCode.HAZARD_CONCURRENT_CONFLICT);
         }
 
+        // 2. 关联整改照片
         attachFiles(hazardId, req.getFileIds(), 2);
 
+        // 3. 写入流程记录
         writeFlow(hazard.getProjectId(), hazardId, FlowAction.RECTIFY, from, toStatus, req.getRemark(), null);
 
+        // 4. 写入审计
         auditService.record(hazard.getProjectId(), "HAZARD", "HAZARD_RECTIFY", hazardId,
                 Map.of("round", hazard.getRectifyRound(), "files", req.getFileIds().size()));
+
+        // 5. 获取最近一次派发人
+        Long dispatchOperatorId =
+                hazardFlowMapper.selectLatestOperatorIdByAction(
+                        hazardId,
+                        FlowAction.DISPATCH
+                );
+
+        // 6. 写入 Outbox
+        Long operatorId = permission.currentUserId();
+
+        appendHazardEvent(
+                HazardEventType.RECTIFIED,
+                hazard,
+                operatorId,
+                dispatchOperatorId,
+                operatorId
+        );
         return refreshed(hazardId, hazard.getProjectId());
     }
 
@@ -274,6 +314,7 @@ public class HazardServiceImpl implements HazardService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HazardVO inspect(Long hazardId, HazardInspectRequest req) {
+        log.info("隐患复查：{},{}",hazardId,req);
         Hazard hazard = loadHazard(hazardId);
         permission.requireProject(hazard.getProjectId());
         ProjectMember member = permission.requireRole(hazard.getProjectId(),
@@ -326,6 +367,37 @@ public class HazardServiceImpl implements HazardService {
 
         auditService.record(hazard.getProjectId(), "HAZARD", pass ? "HAZARD_INSPECT_PASS" : "HAZARD_INSPECT_REJECT",
                 hazardId, Map.of("round", hazard.getRectifyRound(), "remark", s(req.getRemark())));
+
+        // 写入审计日志后，增加 Outbox 事件
+        Long operatorId = permission.currentUserId();
+        if (pass) {
+            // 查询最近一次整改提交人
+            Long rectifyOperatorId =
+                    hazardFlowMapper.selectLatestOperatorIdByAction(
+                            hazardId,
+                            FlowAction.RECTIFY
+                    );
+
+            // 复查通过，隐患闭环
+            appendHazardEvent(
+                    HazardEventType.CLOSED,
+                    hazard,
+                    operatorId,
+                    null,
+                    rectifyOperatorId
+            );
+
+        } else {
+
+            // 复查驳回，重新整改
+            appendHazardEvent(
+                    HazardEventType.REJECTED,
+                    hazard,
+                    operatorId,
+                    null,
+                    null
+            );
+        }
         return refreshed(hazardId, hazard.getProjectId());
     }
 
@@ -334,6 +406,7 @@ public class HazardServiceImpl implements HazardService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HazardVO voidHazard(Long hazardId, HazardVoidRequest req) {
+        log.info("隐患作废{},{}",hazardId,req);
         Hazard hazard = loadHazard(hazardId);
         permission.requireProject(hazard.getProjectId());
         permission.requireRole(hazard.getProjectId(), RoleNames.MANAGER);
@@ -358,6 +431,7 @@ public class HazardServiceImpl implements HazardService {
 
     @Override
     public void urge(Long hazardId) {
+        log.info("隐患催办：{}",hazardId);
         Hazard hazard = loadHazard(hazardId);
         permission.requireProject(hazard.getProjectId());
         permission.requireRole(hazard.getProjectId(), RoleNames.MANAGER, RoleNames.SAFETY);
@@ -786,5 +860,41 @@ public class HazardServiceImpl implements HazardService {
 
     private String s(Object v) {
         return v == null ? "" : String.valueOf(v);
+    }
+
+    /**
+     * 构造隐患业务事件，并写入 Outbox。
+     *
+     * 必须在现有业务事务中调用。
+     * 这里只写 MySQL，不发送 RabbitMQ。
+     */
+    private void appendHazardEvent(
+            String eventType,
+            Hazard hazard,
+            Long actorUserId,
+            Long dispatchOperatorId,
+            Long rectifyOperatorId
+    ) {
+
+        HazardEvent event = new HazardEvent(
+                UUID.randomUUID().toString(),
+                eventType,
+                hazard.getProjectId(),
+                hazard.getId(),
+                hazard.getHazardNo(),
+                hazard.getTitle(),
+                hazard.getStatus(),
+                hazard.getRectifyRound(),
+                hazard.getDeadline(),
+                actorUserId,
+                hazard.getReportUserId(),
+                hazard.getAssigneeUserId(),
+                hazard.getAssigneeTeamId(),
+                dispatchOperatorId,
+                rectifyOperatorId,
+                LocalDateTime.now()
+        );
+
+        outboxEventService.append(event);
     }
 }

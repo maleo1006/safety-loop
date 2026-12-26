@@ -29,16 +29,6 @@ function onSearch() {
   load()
 }
 
-function moduleTag(m: string) {
-  switch (m) {
-    case 'AUTH': return 'warning'
-    case 'MEMBER': return 'primary'
-    case 'HAZARD': return 'danger'
-    case 'TEAM': return 'success'
-    case 'EXPORT': return 'info'
-    default: return 'info'
-  }
-}
 </script>
 
 <template>

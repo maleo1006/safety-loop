@@ -37,6 +37,7 @@ const routes: RouteRecordRaw[] = [
     path: '/project/:projectId',
     component: () => import('@/layouts/ProjectLayout.vue'),
     children: [
+      { path: 'notifications', name: 'project-notifications', component: () => import('@/views/project/notifications/NotificationCenterView.vue') },
       { path: '', redirect: (to) => `/project/${to.params.projectId}/dashboard` },
       { path: 'dashboard', name: 'project-dashboard', component: () => import('@/views/project/dashboard/DashboardView.vue') },
       { path: 'hazards', name: 'project-hazards', component: () => import('@/views/project/hazards/HazardListView.vue') },
@@ -68,6 +69,12 @@ export function redirectTarget(): string {
 }
 
 router.beforeEach(async (to) => {
+  console.log('[Router Debug]', {
+  path: to.fullPath,
+  name: to.name,
+  matched: to.matched.map(r => r.path),
+  redirectedFrom: to.redirectedFrom?.fullPath
+})
   const userStore = useUserStore()
   const projectStore = useProjectStore()
 

@@ -8,7 +8,7 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 
 /**
- * Redis 实现（虚拟机 CentOS 7 上的 Redis 实例）。
+ * Redis 实现
  * 通过 app.cache.type=redis 启用；业务代码只依赖 CacheService，切换实现不需要改动调用方。
  */
 @Service

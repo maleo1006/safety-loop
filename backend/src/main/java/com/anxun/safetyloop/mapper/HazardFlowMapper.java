@@ -32,4 +32,24 @@ public interface HazardFlowMapper extends BaseMapper<HazardFlow> {
             ORDER BY f.created_at, f.id
             """)
     List<HazardDetailVO.FlowVO> listTimeline(@Param("hazardId") Long hazardId);
+
+    /**
+     * 查询某条隐患最近一次指定动作的操作人。
+     *
+     * 用于获取：
+     * DISPATCH：最近一次派发人
+     * RECTIFY：最近一次整改提交人
+     */
+    @Select("""
+        SELECT operator_id
+        FROM hazard_flow
+        WHERE hazard_id = #{hazardId}
+          AND action_code = #{actionCode}
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1
+        """)
+    Long selectLatestOperatorIdByAction(
+            @Param("hazardId") Long hazardId,
+            @Param("actionCode") String actionCode
+    );
 }

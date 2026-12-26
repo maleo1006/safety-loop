@@ -36,6 +36,17 @@ app:
   cors:
     # 开发默认全放行；生产改成逗号分隔的前端域名白名单，如 https://safety.example.com
     allowed-origins: ${CORS_ALLOWED_ORIGINS:*}
+  outbox:
+    # 每次扫描间隔
+    poll-interval-ms: 5000
+    # 每次最多领取多少条
+    batch-size: 10
+    # 消息处理租约，单位秒
+    lease-seconds: 120
+    # 等待 Publisher Confirm 的超时时间
+    confirm-timeout-ms: 8000
+    # 最大失败次数
+    max-attempts: 10
 
 springdoc:
   swagger-ui:
