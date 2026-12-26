@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useProjectStore } from '@/stores/project'
 import { usePermissionStore } from '@/stores/permission'
+import NotificationBell from '@/components/NotificationBell.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -15,6 +16,7 @@ const projectId = computed(() => route.params.projectId as string)
 
 const active = computed(() => {
   const path = route.path
+  if (path.includes('/notifications')) return `/project/${projectId.value}/notifications`
   if (path.endsWith('/hazards/create')) return `/project/${projectId.value}/hazards`
   if (path.includes('/hazards/')) return `/project/${projectId.value}/hazards`
   if (path.includes('/rectifications')) return `/project/${projectId.value}/rectifications`
@@ -35,6 +37,10 @@ const menus = computed(() => {
   if (show.includes('reviews')) list.push({ path: `${base}/reviews`, title: '复查管理', icon: 'CircleCheck' })
   if (show.includes('teams')) list.push({ path: `${base}/teams`, title: '班组管理', icon: 'User' })
   if (show.includes('statistics')) list.push({ path: `${base}/statistics`, title: '统计分析', icon: 'TrendCharts' })
+  // 消息通知对所有项目成员开放；平台管理员为只读监督身份，不接收项目业务通知。
+  if (!permission.readonly) {
+    list.push({ path: `${base}/notifications`, title: '消息通知', icon: 'Bell' })
+}
   return list
 })
 
@@ -97,17 +103,28 @@ async function onLogout() {
             我的角色：{{ projectStore.currentRoleName }}
           </span>
         </div>
-        <el-dropdown @command="onLogout">
-          <span style="cursor: pointer; display: flex; align-items: center; gap: 6px">
-            <el-avatar :size="28" style="background: #67c23a">{{ (userStore.user?.realName ?? '?')[0] }}</el-avatar>
-            {{ userStore.user?.realName }}
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <div class="layout-header-right">
+          <NotificationBell
+            v-if="!permission.readonly"
+            :project-id="projectId"
+          />
+
+          <!-- 用户菜单 -->
+          <el-dropdown @command="onLogout">
+            <span style="cursor: pointer; display: flex; align-items: center; gap: 6px">
+              <el-avatar :size="28" style="background: #67c23a">
+                {{ (userStore.user?.realName ?? '?')[0] }}
+              </el-avatar>
+              {{ userStore.user?.realName }}
+            </span>
+
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </header>
       <main class="layout-body">
         <router-view />

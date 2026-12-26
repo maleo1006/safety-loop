@@ -6,6 +6,7 @@ import org.springframework.amqp.rabbit.annotation.EnableRabbit;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Qualifier;
 
 @Configuration
 @EnableRabbit
@@ -41,14 +42,25 @@ public class RabbitMQConfig {
     }
 
     @Bean
-    public Binding notificationBinding(Queue notificationQueue, TopicExchange hazardExchange) {
+    public Binding notificationBinding(
+            @Qualifier("notificationQueue")
+            Queue notificationQueue,
+            TopicExchange hazardExchange
+    ) {
+
         return BindingBuilder.bind(notificationQueue)
                 .to(hazardExchange)
                 .with("hazard.#");
     }
 
+
     @Bean
-    public Binding deadLetterBinding(Queue notificationDlq, DirectExchange deadLetterExchange) {
+    public Binding deadLetterBinding(
+            @Qualifier("notificationDlq")
+            Queue notificationDlq,
+            DirectExchange deadLetterExchange
+    ) {
+
         return BindingBuilder.bind(notificationDlq)
                 .to(deadLetterExchange)
                 .with(DLQ_ROUTING_KEY);
