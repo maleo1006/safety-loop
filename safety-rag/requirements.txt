@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+pymupdf
+psycopg[binary,pool]
+pgvector
+openai
+langchain-core
+langchain-openai
+rank-bm25
+jieba
+python-dotenv
+httpx
+pytest
