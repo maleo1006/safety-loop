@@ -5,10 +5,11 @@ pydantic
 pydantic-settings
 pymupdf
 psycopg[binary,pool]
-pgvector
+pgvector>=0.2.5,<0.4
 openai
 langchain-core
 langchain-openai
+langchain-postgres==0.0.19
 rank-bm25
 jieba
 python-dotenv
