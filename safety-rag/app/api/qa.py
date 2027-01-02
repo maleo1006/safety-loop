@@ -1,6 +1,5 @@
 
 import logging
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -28,13 +27,7 @@ async def ask_question(
 ) -> AskResponse:
     """施工安全规范问答接口。"""
 
-    request_id = (
-            payload.request_id
-            or getattr(request.state, "request_id", None)
-            or str(uuid.uuid4())
-    )
-
-    request.state.request_id = request_id
+    request_id = request.state.request_id
 
     rag_service = getattr(request.app.state, "rag_service", None)
 
