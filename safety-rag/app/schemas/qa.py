@@ -1,6 +1,10 @@
-
-from pydantic import BaseModel, Field
 from pydantic import BaseModel, Field, field_validator
+
+from app.core.config import get_settings
+
+
+settings = get_settings()
+
 
 class AskRequest(BaseModel):
     """规范问答请求。"""
@@ -13,7 +17,7 @@ class AskRequest(BaseModel):
 
     question: str = Field(
         min_length=1,
-        max_length=1000,
+        max_length=settings.max_question_length,
     )
 
     top_k: int = Field(

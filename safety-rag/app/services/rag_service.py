@@ -46,7 +46,7 @@ class RAGService:
         if not 1 <= top_k <= 20:
             raise ValueError("top_k 必须在 1 到 20 之间")
 
-            # 1. 向量检索
+        # 1. 向量检索
         search_results = (
             self.vector_store_service.vector_store
             .similarity_search_with_score(

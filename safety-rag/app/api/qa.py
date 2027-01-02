@@ -1,9 +1,11 @@
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.dependencies import verify_internal_api_key
+from app.core.config import get_settings
 from app.schemas.qa import (
     AskRequest,
     AskResponse,
@@ -13,11 +15,14 @@ from app.schemas.qa import (
 
 logger = logging.getLogger(__name__)
 
+settings = get_settings()
+
 router = APIRouter(
     prefix="/ask",
     tags=["qa"],
     dependencies=[Depends(verify_internal_api_key)],
 )
+
 
 
 @router.post("", response_model=AskResponse)
@@ -28,7 +33,6 @@ async def ask_question(
     """施工安全规范问答接口。"""
 
     request_id = request.state.request_id
-
     rag_service = getattr(request.app.state, "rag_service", None)
 
     if rag_service is None:
@@ -38,14 +42,14 @@ async def ask_question(
         )
 
     try:
-        answer, documents, candidate_count = (
-            await rag_service.ask_with_details(
+        answer, documents, candidate_count = await asyncio.wait_for(
+            rag_service.ask_with_details(
                 question=payload.question,
                 top_k=payload.top_k,
-            )
+            ),
+            timeout=settings.request_timeout_seconds,
         )
 
-        # 建立真实检索结果白名单
         document_map = {
             document.metadata.get("chunk_id"): document
             for document in documents
@@ -56,7 +60,6 @@ async def ask_question(
 
         for citation in answer.citations:
             document = document_map.get(citation.chunk_id)
-
             if document is None:
                 continue
 
@@ -89,8 +92,20 @@ async def ask_question(
             ),
         )
 
+    except asyncio.TimeoutError:
+        logger.warning(
+            "RAG request timed out, request_id=%s timeout=%s",
+            request_id,
+            settings.request_timeout_seconds,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="RAG request timed out",
+        ) from None
+
     except HTTPException:
         raise
+
     except Exception:
         logger.exception(
             "RAG question processing failed, request_id=%s",
@@ -100,3 +115,4 @@ async def ask_question(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="RAG service temporarily unavailable",
         ) from None
+

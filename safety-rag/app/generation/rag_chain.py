@@ -1,4 +1,3 @@
-
 from langchain_core.runnables import Runnable
 from langchain_core.documents import Document
 
@@ -31,17 +30,16 @@ class RAGChain:
         if not question or not question.strip():
             raise ValueError("用户问题不能为空")
 
-        # 没有检索结果时，不调用大模型
         if not documents:
             return RAGAnswer(
                 answer="当前知识库中没有检索到相关规范资料，暂时无法回答该问题。",
                 insufficient_evidence=True,
             )
 
-        # 组装上下文
+        # 1. 组装检索上下文
         context = ContextBuilder.build_context(documents)
 
-        # 调用大模型生成回答
+        # 2. 调用大模型生成结构化回答
         result = self.chain.invoke(
             {
                 "question": question.strip(),
@@ -49,16 +47,7 @@ class RAGChain:
             }
         )
 
-        # 验证引用
+        # 3. 验证引用并生成最终 citations
         result = CitationValidator.validate(result, documents)
-
-        # 引用全部无效时，避免将缺乏依据的内容作为可靠结论返回
-        if result.insufficient_evidence:
-            result.answer = (
-                "当前检索到的规范资料不足以支持可靠回答。"
-                "建议补充相关规范资料或调整问题后重新检索。"
-            )
-            result.risk_observations = []
-            result.rectification_suggestions = []
 
         return result
